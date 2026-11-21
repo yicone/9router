@@ -156,4 +156,20 @@ describe("forceStream provider config", { timeout: 20_000 }, () => {
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(executeMock.mock.calls[0][0].stream).toBe(true);
   });
+
+  it.each([
+    [undefined, false],
+    [false, false],
+    [true, true],
+  ])("sends stream=%s as %s for a regular provider without an Accept override", async (bodyStream, expected) => {
+    const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
+    const options = makeOptions(bodyStream);
+    options.modelInfo = { provider: "openrouter", model: "gpt-4.1" };
+    options.clientRawRequest.headers = {};
+
+    await handleChatCore(options);
+
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(executeMock.mock.calls[0][0].stream).toBe(expected);
+  });
 });
