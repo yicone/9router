@@ -38,11 +38,11 @@ export const refreshAccessToken = (provider, refreshToken, credentials) =>
 export const refreshClaudeOAuthToken = (refreshToken) =>
   _refreshClaudeOAuthToken(refreshToken, log);
 
-export const refreshGoogleToken = (refreshToken, clientId, clientSecret) =>
-  _refreshGoogleToken(refreshToken, clientId, clientSecret, log);
+export const refreshGoogleToken = (refreshToken, clientId, clientSecret, proxyOptions) =>
+  _refreshGoogleToken(refreshToken, clientId, clientSecret, log, proxyOptions);
 
-export const refreshCodexToken = (refreshToken) =>
-  _refreshCodexToken(refreshToken, log);
+export const refreshCodexToken = (refreshToken, proxyOptions) =>
+  _refreshCodexToken(refreshToken, log, proxyOptions);
 
 export const refreshIflowToken = (refreshToken) =>
   _refreshIflowToken(refreshToken, log);

@@ -326,7 +326,7 @@ export async function zedLlmFetch(credentials, path, options = {}) {
         Authorization: `Bearer ${token}`,
       },
       signal: options.signal ?? undefined,
-    });
+    }, options.proxyOptions ?? null);
   };
 
   let response = await buildRequest(false);

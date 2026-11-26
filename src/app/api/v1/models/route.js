@@ -20,14 +20,14 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { createProviderFetch } from "@/lib/network/providerFetch.js";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
 // catalog endpoint.
-async function resolveQoderLiveModels(conn, provider) {
+async function resolveQoderLiveModels(conn, provider, options) {
   const result = await resolveQoderModels({
     provider,
     accessToken: conn.accessToken,
@@ -38,7 +38,7 @@ async function resolveQoderLiveModels(conn, provider) {
     email: conn.email,
     displayName: conn.displayName,
     providerSpecificData: conn.providerSpecificData || {}
-  });
+  }, options);
   // Visible + hidden (enable:false) catalog keys — chat routes all of them.
   const models = routableQoderModels(result);
   if (!models.length) return null;
@@ -69,9 +69,10 @@ function comboSeatCapabilities(seat) {
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
 const LIVE_MODEL_RESOLVERS = {
-  opencode: async (conn) => {
+  opencode: async (conn, options) => {
     try {
-      const res = await fetch("https://opencode.ai/zen/v1/models", {
+      const fetchFn = options?.fetchFn || fetch;
+      const res = await fetchFn("https://opencode.ai/zen/v1/models", {
         headers: { "x-opencode-client": "desktop" },
         cache: "no-store",
       });
@@ -101,30 +102,31 @@ const LIVE_MODEL_RESOLVERS = {
       return null;
     }
   },
-  kiro: async (conn) => {
+  kiro: async (conn, options) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,
       refreshToken: conn.refreshToken,
       providerSpecificData: conn.providerSpecificData || {}
-    }, { log: console });
+    }, { ...options, log: console });
     return result?.models?.length ? { models: result.models } : null;
   },
-  qoder: async (conn) => resolveQoderLiveModels(conn, "qoder"),
-  "qoder-cn": async (conn) => resolveQoderLiveModels(conn, "qoder-cn"),
-  kimchi: async (conn) => {
+  qoder: async (conn, options) => resolveQoderLiveModels(conn, "qoder", options),
+  "qoder-cn": async (conn, options) => resolveQoderLiveModels(conn, "qoder-cn", options),
+  kimchi: async (conn, options) => {
     const result = await resolveKimchiModels({
       accessToken: conn.accessToken,
       apiKey: conn.apiKey,
       providerSpecificData: conn.providerSpecificData || {}
-    }, { log: console });
+    }, { ...options, log: console });
     return result?.models?.length ? { models: result.models } : null;
   },
-  github: async (conn) => {
+  github: async (conn, options) => {
     const result = await resolveCopilotModels({
       accessToken: conn.accessToken,
       refreshToken: conn.refreshToken,
       providerSpecificData: conn.providerSpecificData || {}
     }, {
+      ...options,
       log: console,
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {
@@ -136,34 +138,27 @@ const LIVE_MODEL_RESOLVERS = {
     });
     return result?.models?.length ? { models: result.models } : null;
   },
-  clinepass: async (conn) => {
+  clinepass: async (conn, options) => {
     const result = await resolveClinepassModels({
       accessToken: conn.accessToken,
       apiKey: conn.apiKey,
-    });
+    }, options);
     return result?.models?.length ? { models: result.models } : null;
   },
-  cline: async (conn) => {
+  cline: async (conn, options) => {
     const result = await resolveClineModels({
       accessToken: conn.accessToken,
       apiKey: conn.apiKey,
-    });
+    }, options);
     return result?.models?.length ? { models: result.models } : null;
   },
-  "grok-cli": async (conn) => {
-    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+  "grok-cli": async (conn, options) => {
     const result = await resolveGrokCliModels({
       ...conn,
       connectionId: conn.id,
     }, {
+      ...options,
       log: console,
-      proxyOptions: {
-        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-        connectionProxyUrl: proxy.connectionProxyUrl || "",
-        connectionNoProxy: proxy.connectionNoProxy || "",
-        vercelRelayUrl: proxy.vercelRelayUrl || "",
-        strictProxy: proxy.strictProxy === true,
-      },
       onCredentialsRefreshed: async (refreshed) => {
         await updateProviderCredentials(conn.id, {
           ...refreshed,
@@ -173,18 +168,18 @@ const LIVE_MODEL_RESOLVERS = {
     });
     return result?.models?.length ? { models: result.models } : null;
   },
-  cursor: async (conn) => {
+  cursor: async (conn, options) => {
     const result = await resolveCursorModels({
       accessToken: conn.accessToken,
       providerSpecificData: conn.providerSpecificData || {},
-    }, { log: console });
+    }, { ...options, log: console });
     return result?.models?.length ? { models: result.models } : null;
   },
-  zed: async (conn) => {
+  zed: async (conn, options) => {
     const result = await resolveZedModels({
       accessToken: conn.accessToken,
       providerSpecificData: conn.providerSpecificData || {},
-    });
+    }, options);
     if (!result?.models?.length) return null;
     return {
       models: result.models
@@ -198,8 +193,8 @@ const LIVE_MODEL_RESOLVERS = {
   },
   // CommandCode's catalog is public and account-independent, so no per-connection
   // credentials are needed — the connection only has to exist and be active.
-  commandcode: async () => {
-    const result = await resolveCommandCodeModels();
+  commandcode: async (_conn, options) => {
+    const result = await resolveCommandCodeModels(options.fetchFn);
     if (!result?.models?.length) return null;
     return { models: result.models.map(({ id, name }) => ({ id, name })) };
   },
@@ -276,7 +271,8 @@ async function fetchCompatibleModelIds(connection) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const response = await fetch(url, {
+    const fetchFn = await createProviderFetch(connection.providerSpecificData || {});
+    const response = await fetchFn(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
@@ -532,7 +528,8 @@ export async function buildModelsList(kindFilter, options = {}) {
       const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
       if (liveResolver && !hasExplicitEnabledModels) {
         try {
-          const live = await liveResolver(conn);
+          const fetchFn = await createProviderFetch(conn.providerSpecificData || {});
+          const live = await liveResolver(conn, { fetchFn, proxyOptions: fetchFn.proxyOptions });
           if (live?.models?.length) {
             rawModelIds = live.models.map((m) => m.id);
             liveModelKindById = new Map(

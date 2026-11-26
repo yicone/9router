@@ -11,6 +11,7 @@ import http2 from "http2";
 import { PROVIDER_OAUTH } from "../providers/index.js";
 import { buildCursorHeaders } from "../utils/cursorChecksum.js";
 import { decodeMessage } from "../utils/cursorProtobuf.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
 
 const FETCH_TIMEOUT_MS = 10_000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -143,7 +144,7 @@ function http2PostProto(url, headers, body, signal, timeoutMs) {
   });
 }
 
-async function fetchCursorCatalog(credentials, signal) {
+async function fetchCursorCatalog(credentials, signal, options) {
   const accessToken = credentials?.accessToken;
   const machineId = credentials?.providerSpecificData?.machineId;
   const url = getCursorModelsUrl();
@@ -159,7 +160,17 @@ async function fetchCursorCatalog(credentials, signal) {
   delete headers["connect-accept-encoding"];
   delete headers["connect-protocol-version"];
 
-  const response = await http2PostProto(url, headers, new Uint8Array(), signal, FETCH_TIMEOUT_MS);
+  // Cursor's catalog is HTTP/2-only. With a configured connection proxy, use
+  // undici's opt-in h2 tunnel instead of opening a native direct h2 session.
+  const proxied = options.proxyOptions?.connectionProxyEnabled || options.proxyOptions?.proxyPoolId || options.proxyOptions?.vercelRelayUrl;
+  let response;
+  if (proxied) {
+    const fetchFn = options.fetchFn || ((url, init) => proxyAwareFetch(url, init, options.proxyOptions));
+    const res = await fetchFn(url, { method: "POST", headers, body: new Uint8Array(), signal: signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS), allowH2: true });
+    response = { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+  } else {
+    response = await http2PostProto(url, headers, new Uint8Array(), signal, FETCH_TIMEOUT_MS);
+  }
   if (response.status !== 200) {
     const error = new Error(`Cursor GetUsableModels returned ${response.status}`);
     error.status = response.status;
@@ -249,7 +260,7 @@ export async function resolveCursorModels(credentials, options = {}) {
   }
 
   try {
-    const models = await fetchCursorCatalog(credentials, options.signal);
+    const models = await fetchCursorCatalog(credentials, options.signal, options);
     if (!models?.length) return null;
     catalogCache.set(key, { expiresAt: now + CACHE_TTL_MS, models });
     return { models };

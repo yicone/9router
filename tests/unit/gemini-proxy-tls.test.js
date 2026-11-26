@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer as createHttpsServer } from "node:https";
+import { createSecureServer } from "node:http2";
 import { createServer as createHttpServer } from "node:http";
 import { connect } from "node:net";
 import { execFile } from "node:child_process";
@@ -64,11 +64,13 @@ describe("Gemini-style TLS reset through a CONNECT proxy", () => {
     const pem = forge.pki.certificateToPem(cert);
     await writeFile(certPath, pem);
 
-    upstream = createHttpsServer({
+    upstream = createSecureServer({
+      allowHTTP1: true,
       key: forge.pki.privateKeyToPem(keys.privateKey), cert: pem,
-    }, (_req, res) => {
+    }, (req, res) => {
       httpRequests++;
       res.setHeader("Content-Type", "application/json");
+      res.setHeader("x-test-http-version", req.httpVersion);
       res.end(JSON.stringify({ models: [] }));
     });
     await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
@@ -125,7 +127,7 @@ describe("Gemini-style TLS reset through a CONNECT proxy", () => {
     if (mode === "environment") env.HTTPS_PROXY = proxyUrl;
     const code = `
       try {
-        const options = { strictTls: true, signal: AbortSignal.timeout(3000) };
+        const options = { strictTls: true, signal: AbortSignal.timeout(3000), allowH2: ${JSON.stringify(mode === "h2")} };
         let response;
         if (${JSON.stringify(mode)} === "default") {
           const { ProxyAgent, fetch } = await import("undici");
@@ -136,7 +138,7 @@ describe("Gemini-style TLS reset through a CONNECT proxy", () => {
           response = await proxyAwareFetch(${JSON.stringify(url)}, options,
             ${JSON.stringify(mode === "environment" ? { strictProxy: true } : { connectionProxyEnabled: true, connectionProxyUrl: proxyUrl, strictProxy: true })});
         }
-        console.log(JSON.stringify({ status: response.status, body: await response.json() }));
+        console.log(JSON.stringify({ status: response.status, body: await response.json(), ...(${JSON.stringify(mode === "h2")} ? { httpVersion: response.headers.get("x-test-http-version") } : {}) }));
       } catch (error) {
         console.log(JSON.stringify({ error: error.message, code: error.cause?.code }));
       }
@@ -157,6 +159,11 @@ describe("Gemini-style TLS reset through a CONNECT proxy", () => {
 
   it.each(["connection", "environment"])("completes verified TLS using the %s proxy path", async (mode) => {
     expect(await probe(mode)).toEqual({ status: 200, body: { models: [] } });
+    expect(hellos.at(-1)).toEqual([29]);
+  });
+
+  it("negotiates HTTP/2 inside the proxy tunnel for native h2-only catalogs", async () => {
+    expect(await probe("h2")).toEqual({ status: 200, body: { models: [] }, httpVersion: "2.0" });
     expect(hellos.at(-1)).toEqual([29]);
   });
 

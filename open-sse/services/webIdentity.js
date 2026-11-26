@@ -40,9 +40,9 @@ function decodeJwtPayload(token) {
 }
 
 
-async function request(url, { method = "GET", headers = {}, body } = {}) {
+async function scopedRequest(url, { method = "GET", headers = {}, body } = {}, fetchFn = fetch) {
   try {
-    const res = await fetch(url, {
+    const res = await fetchFn(url, {
       method,
       headers: { "User-Agent": UA, ...headers },
       body,
@@ -74,7 +74,8 @@ function geminiHttpsGet(url, headers) {
 }
 
 const PROBES = {
-  async "deepseek-web"(credential) {
+  async "deepseek-web"(credential, options = {}) {
+    const request = (url, init) => scopedRequest(url, init, options.fetchFn);
     let token = String(credential || "").trim();
     try {
       const parsed = JSON.parse(token);
@@ -106,7 +107,8 @@ const PROBES = {
     return OK(biz.email || "");
   },
 
-  async "chatgpt-web"(credential) {
+  async "chatgpt-web"(credential, options = {}) {
+    const request = (url, init) => scopedRequest(url, init, options.fetchFn);
     const cookie = normalizeSessionCookieHeader(credential, "__Secure-next-auth.session-token");
     if (!cookie) return REJECTED("Missing session cookie");
     const res = await request("https://chatgpt.com/api/auth/session", {
@@ -122,17 +124,22 @@ const PROBES = {
     return OK(email);
   },
 
-  async "grok-web"(credential) {
+  async "grok-web"(credential, options = {}) {
+    const request = (url, init) => scopedRequest(url, init, options.fetchFn);
     const cookie = [extractCookieValue(credential, "sso") ? `sso=${extractCookieValue(credential, "sso")}` : ""]
       .filter(Boolean).join("; ");
     if (!cookie) return REJECTED("Missing sso cookie");
     const headers = { Cookie: credential, "User-Agent": GROK_TLS_USER_AGENT, Accept: "application/json", Origin: "https://grok.com", Referer: "https://grok.com/" };
     let res = null;
-    try {
-      const tls = await grokTlsFetch("https://grok.com/api/auth/session", { method: "GET", headers, timeoutMs: TIMEOUT_MS });
-      res = { status: tls.status, ok: tls.ok, text: await tls.text().catch(() => "") };
-    } catch {
+    if (options.fetchFn) {
       res = await request("https://grok.com/api/auth/session", { headers });
+    } else {
+      try {
+        const tls = await grokTlsFetch("https://grok.com/api/auth/session", { method: "GET", headers, timeoutMs: TIMEOUT_MS });
+        res = { status: tls.status, ok: tls.ok, text: await tls.text().catch(() => "") };
+      } catch {
+        res = await request("https://grok.com/api/auth/session", { headers });
+      }
     }
     if (!res.status) return UNKNOWN(res.error);
     if (res.status === 401 || res.status === 403) return REJECTED("sso cookie is invalid or expired");
@@ -144,10 +151,14 @@ const PROBES = {
   },
 
 
-  async "gemini-web"(credential) {
+  async "gemini-web"(credential, options = {}) {
+    const request = (url, init) => scopedRequest(url, init, options.fetchFn);
     const cookie = normalizeGeminiValidationCookie(String(credential || ""));
     if (!cookie) return REJECTED("Missing __Secure-1PSID cookie");
-    const res = await geminiHttpsGet("/app", { Cookie: cookie, Accept: "text/html,application/xhtml+xml" });
+    const headers = { Cookie: cookie, Accept: "text/html,application/xhtml+xml" };
+    const res = options.fetchFn
+      ? await request("https://gemini.google.com/app", { headers })
+      : await geminiHttpsGet("/app", headers);
     if (!res.status) return UNKNOWN(res.error);
     if (res.status === 401 || res.status === 403) return REJECTED("__Secure-1PSID cookie is invalid or expired");
     if (!res.ok) return UNKNOWN(`Gemini returned HTTP ${res.status}`);
@@ -156,7 +167,8 @@ const PROBES = {
     return OK("");
   },
 
-  async "muse-web"(credential) {
+  async "muse-web"(credential, options = {}) {
+    const request = (url, init) => scopedRequest(url, init, options.fetchFn);
     try {
       credential = normalizeCookieHeaderInput(credential);
     } catch (error) {
@@ -175,7 +187,8 @@ const PROBES = {
 
   // The identity lives inside the Supabase SSR auth cookie — no network needed.
 
-  async "uc-web"(credential) {
+  async "uc-web"(credential, options = {}) {
+    const request = (url, init) => scopedRequest(url, init, options.fetchFn);
     const jar = cookieJar(credential);
     const client = jar.get("__client");
     if (!client) return REJECTED("Missing __client cookie");
@@ -224,11 +237,11 @@ export function hasWebIdentityProbe(providerId) {
  * Probe a web-cookie credential.
  * @returns {Promise<{ok: boolean, status: "valid"|"invalid"|"unknown", email?: string, error?: string}>}
  */
-export async function fetchWebIdentity(providerId, credential) {
+export async function fetchWebIdentity(providerId, credential, options = {}) {
   const probe = PROBES[providerId];
   if (!probe) return UNKNOWN("No identity probe for this provider");
   try {
-    const result = await probe(credential);
+    const result = await probe(credential, options);
     return { email: "", ...result };
   } catch (error) {
     return UNKNOWN(error?.message || String(error));

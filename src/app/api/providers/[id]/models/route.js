@@ -10,7 +10,7 @@ import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { createProviderFetch } from "@/lib/network/providerFetch.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
@@ -129,17 +129,17 @@ const getStaticProviderModels = (providerId) =>
   }));
 
 // Generic custom resolver for OAuth providers that need refresh-on-401 + token persist.
-// Receives a `fetchFn(token)` and returns parsed models or throws.
-const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => async (connection) => {
+// The endpoint callback uses the request-scoped fetch for both initial and retry calls.
+const buildOAuthResolver = ({ refreshFn, fetchFn: requestModels, parseFn, errorLabel }) => async (connection, { fetchFn, proxyOptions }) => {
   const { accessToken, refreshToken } = connection;
   if (!accessToken) {
     return { error: "No valid token found", status: 401 };
   }
   let warning;
   try {
-    let response = await fetchFn(accessToken, connection);
+    let response = await requestModels(accessToken, connection, fetchFn);
     if (!response.ok && (response.status === 401 || response.status === 403) && refreshToken) {
-      const refreshed = await refreshFn(connection);
+      const refreshed = await refreshFn(connection, proxyOptions);
       if (refreshed?.accessToken) {
         await updateProviderCredentials(connection.id, {
           accessToken: refreshed.accessToken,
@@ -148,7 +148,7 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
         });
         connection.accessToken = refreshed.accessToken;
         if (refreshed.refreshToken) connection.refreshToken = refreshed.refreshToken;
-        response = await fetchFn(refreshed.accessToken, connection);
+        response = await requestModels(refreshed.accessToken, connection, fetchFn);
       }
     }
     if (response.ok) {
@@ -172,7 +172,7 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
 // region's catalog endpoint, and the ids keep the provider prefix.
 function buildQoderModelsResolver(providerId) {
   return {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { proxyOptions }) => {
       const credentials = {
         provider: providerId,
         accessToken: connection.accessToken,
@@ -184,7 +184,7 @@ function buildQoderModelsResolver(providerId) {
       };
       let warning;
       try {
-        const result = await resolveQoderModels(credentials, { forceRefresh: true });
+        const result = await resolveQoderModels(credentials, { forceRefresh: true, proxyOptions });
         if (result?.models?.length) {
           return {
             models: result.models.map((m) => ({
@@ -243,8 +243,8 @@ const PROVIDER_MODELS_CONFIG = {
   },
   codex: {
     customResolver: buildOAuthResolver({
-      refreshFn: (conn) => refreshCodexToken(conn.refreshToken),
-      fetchFn: (token) => fetch(CODEX_MODELS_URL, {
+      refreshFn: (conn, proxyOptions) => refreshCodexToken(conn.refreshToken, proxyOptions),
+      fetchFn: (token, _conn, fetchFn) => fetchFn(CODEX_MODELS_URL, {
         method: "GET",
         headers: {
           "Content-Type": "application/json",
@@ -319,8 +319,8 @@ const PROVIDER_MODELS_CONFIG = {
   // CommandCode's catalog URL needs no auth, but the route's token guard above
   // still requires a configured connection, so an empty key cannot enumerate it.
   commandcode: {
-    customResolver: async () => {
-      const result = await resolveCommandCodeModels();
+    customResolver: async (_connection, { fetchFn }) => {
+      const result = await resolveCommandCodeModels(fetchFn);
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("commandcode"),
@@ -395,12 +395,12 @@ const PROVIDER_MODELS_CONFIG = {
   agnes: createOpenAIModelsConfig("https://apihub.agnes-ai.com/v1/models"),
   bai: createOpenAIModelsConfig("https://api.b.ai/v1/models"),
   kimchi: {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { proxyOptions }) => {
       const result = await resolveKimchiModels({
         accessToken: connection.accessToken,
         apiKey: connection.apiKey,
         providerSpecificData: connection.providerSpecificData || {},
-      }, { forceRefresh: true, log: console });
+      }, { forceRefresh: true, log: console, proxyOptions });
       if (result?.models?.length) {
         return { models: result.models };
       }
@@ -411,11 +411,11 @@ const PROVIDER_MODELS_CONFIG = {
     }
   },
   cursor: {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { fetchFn, proxyOptions }) => {
       const result = await resolveCursorModels({
         accessToken: connection.accessToken,
         providerSpecificData: connection.providerSpecificData || {},
-      }, { forceRefresh: true, log: console });
+      }, { forceRefresh: true, log: console, proxyOptions, fetchFn });
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("cursor"),
@@ -428,12 +428,12 @@ const PROVIDER_MODELS_CONFIG = {
   // exposed to the browser), return rich metadata, drop disabled entries.
   // Empty/failure yields an explicit warning, never a silent zero list.
   zed: {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { proxyOptions }) => {
       try {
         const result = await resolveZedModels({
           accessToken: connection.accessToken,
           providerSpecificData: connection.providerSpecificData || {},
-        }, { config: ZED_HOSTED_CONFIG, forceRefresh: true });
+        }, { config: ZED_HOSTED_CONFIG, forceRefresh: true, proxyOptions });
         const models = (result?.models || [])
           .filter((m) => m && !m.isDisabled)
           .map((m) => ({
@@ -467,11 +467,11 @@ const PROVIDER_MODELS_CONFIG = {
   // the cursor direct pattern (no refreshFn) and only differ in filtering:
   // cline returns the whole catalog verbatim, clinepass keeps cline-pass/* only.
   cline: {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { fetchFn }) => {
       const result = await resolveClineModels({
         accessToken: connection.accessToken,
         apiKey: connection.apiKey,
-      });
+      }, { fetchFn });
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("cline"),
@@ -480,11 +480,11 @@ const PROVIDER_MODELS_CONFIG = {
     },
   },
   clinepass: {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { fetchFn }) => {
       const result = await resolveClinepassModels({
         accessToken: connection.accessToken,
         apiKey: connection.apiKey,
-      });
+      }, { fetchFn });
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("clinepass"),
@@ -495,7 +495,7 @@ const PROVIDER_MODELS_CONFIG = {
 
   // Custom resolvers (non-OpenAI-shaped APIs / token-refresh flows)
   kiro: {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { fetchFn, proxyOptions }) => {
       const credentials = {
         accessToken: connection.accessToken,
         refreshToken: connection.refreshToken,
@@ -504,6 +504,7 @@ const PROVIDER_MODELS_CONFIG = {
       let warning;
       try {
         const result = await resolveKiroModels(credentials, {
+          fetchFn, proxyOptions, forceRefresh: true,
           log: console,
           onCredentialsRefreshed: async (refreshed) => {
             if (refreshed?.accessToken) {
@@ -542,11 +543,11 @@ const PROVIDER_MODELS_CONFIG = {
   "qoder-cn": buildQoderModelsResolver("qoder-cn"),
   "gemini-cli": {
     customResolver: buildOAuthResolver({
-      refreshFn: (conn) => refreshGoogleToken(conn.refreshToken, GEMINI_CONFIG.clientId, GEMINI_CONFIG.clientSecret),
-      fetchFn: (token, conn) => {
+      refreshFn: (conn, proxyOptions) => refreshGoogleToken(conn.refreshToken, GEMINI_CONFIG.clientId, GEMINI_CONFIG.clientSecret, proxyOptions),
+      fetchFn: (token, conn, fetchFn) => {
         const projectId = conn.projectId || conn.providerSpecificData?.projectId;
         const body = projectId ? { project: projectId } : {};
-        return fetch(GEMINI_CLI_MODELS_URL, {
+        return fetchFn(GEMINI_CLI_MODELS_URL, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -562,20 +563,13 @@ const PROVIDER_MODELS_CONFIG = {
     })
   },
   "grok-cli": {
-    customResolver: async (connection) => {
-      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+    customResolver: async (connection, { proxyOptions }) => {
       const result = await resolveGrokCliModels({
         ...connection,
         connectionId: connection.id,
       }, {
         log: console,
-        proxyOptions: {
-          connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-          connectionProxyUrl: proxy.connectionProxyUrl || "",
-          connectionNoProxy: proxy.connectionNoProxy || "",
-          vercelRelayUrl: proxy.vercelRelayUrl || "",
-          strictProxy: proxy.strictProxy === true,
-        },
+        proxyOptions,
         onCredentialsRefreshed: async (refreshed) => {
           await updateProviderCredentials(connection.id, {
             ...refreshed,
@@ -591,9 +585,9 @@ const PROVIDER_MODELS_CONFIG = {
     },
   },
   "ollama-local": {
-    customResolver: async (connection) => {
+    customResolver: async (connection, { fetchFn }) => {
       const url = `${resolveOllamaLocalHost(connection)}/api/tags`;
-      const response = await fetch(url, {
+      const response = await fetchFn(url, {
         method: "GET",
         headers: { "Content-Type": "application/json" }
       });
@@ -620,13 +614,16 @@ export async function GET(request, { params }) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
     }
 
+    const fetchFn = await createProviderFetch(connection.providerSpecificData || {});
+    const proxyOptions = fetchFn.proxyOptions;
+
     if (isOpenAICompatibleProvider(connection.provider)) {
       const baseUrl = connection.providerSpecificData?.baseUrl;
       if (!baseUrl) {
         return NextResponse.json({ error: "No base URL configured for OpenAI compatible provider" }, { status: 400 });
       }
       const url = `${baseUrl.replace(/\/$/, "")}/models`;
-      const response = await fetch(url, {
+      const response = await fetchFn(url, {
         method: "GET",
         headers: {
           "Content-Type": "application/json",
@@ -665,7 +662,7 @@ export async function GET(request, { params }) {
       }
 
       const url = `${baseUrl}/models`;
-      const response = await fetch(url, {
+      const response = await fetchFn(url, {
         method: "GET",
         headers: {
           "Content-Type": "application/json",
@@ -704,7 +701,7 @@ export async function GET(request, { params }) {
 
     // Config-driven custom resolver path (OAuth refresh, non-OpenAI shape, etc.)
     if (typeof config.customResolver === "function") {
-      const result = await config.customResolver(connection);
+      const result = await config.customResolver(connection, { fetchFn, proxyOptions });
       if (result.error) {
         return NextResponse.json({ error: result.error }, { status: result.status || 500 });
       }
@@ -744,7 +741,7 @@ export async function GET(request, { params }) {
       fetchOptions.body = JSON.stringify(config.body);
     }
 
-    const response = await fetch(url, fetchOptions);
+    const response = await fetchFn(url, fetchOptions);
 
     if (!response.ok) {
       const errorText = await response.text();
