@@ -9,6 +9,14 @@ const CLINEPASS_MODELS_ENDPOINT = "https://api.cline.bot/api/v1/models";
 const CLINE_RECOMMENDED_MODELS_ENDPOINT = "https://api.cline.bot/api/v1/ai/cline/recommended-models";
 const FETCH_TIMEOUT_MS = 5000;
 
+function catalogFetch(options, url, init) {
+  if (options.fetchFn) return options.fetchFn(url, init);
+  if (options.proxyOptions) {
+    return import("../utils/proxyFetch.js").then(({ proxyAwareFetch }) => proxyAwareFetch(url, init, options.proxyOptions));
+  }
+  return fetch(url, init);
+}
+
 /**
  * Build request headers for the ClinePass /models endpoint (Cline's upstream API).
  * - API keys are sent as plain Bearer tokens.
@@ -39,7 +47,7 @@ async function fetchClineRawModels(credentials, options = {}) {
   try {
     const headers = buildModelListHeaders(token, isApiKey);
 
-    const response = await (options.fetchFn || fetch)(CLINEPASS_MODELS_ENDPOINT, {
+    const response = await catalogFetch(options, CLINEPASS_MODELS_ENDPOINT, {
       method: "GET",
       headers,
       signal: controller.signal,
@@ -90,7 +98,7 @@ async function fetchClineFreeTierModels(options = {}) {
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   try {
-    const response = await (options.fetchFn || fetch)(CLINE_RECOMMENDED_MODELS_ENDPOINT, {
+    const response = await catalogFetch(options, CLINE_RECOMMENDED_MODELS_ENDPOINT, {
       method: "GET",
       headers: { Accept: "application/json" },
       signal: controller.signal,

@@ -14,6 +14,7 @@ vi.mock("@/lib/localDb", () => ({
   getProviderConnectionById: mocks.connection, updateProviderConnection: mocks.update,
   getProviderConnections: mocks.connections, getCombos: async () => [],
   getCustomModels: async () => [], getModelAliases: async () => ({}),
+  createCombo: vi.fn(),
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/lib/network/proxyTest", () => ({ testProxyUrl: async () => ({ ok: true }) }));
@@ -25,6 +26,7 @@ const { testSingleConnection } = await import("../../src/app/api/providers/[id]/
 const { POST: validate } = await import("../../src/app/api/providers/validate/route.js");
 const { POST: validateNode } = await import("../../src/app/api/provider-nodes/validate/route.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
+const { GET: previewPresets } = await import("../../src/app/api/combos/presets/route.js");
 
 const proxyUrl = "http://127.0.0.1:7890";
 let connection;
@@ -74,6 +76,27 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("saved connection models route", () => {
+  it.each(["dashboard", "public"])("keeps Kiro catalog, refresh, profile and retry proxied through the %s entry", async (entry) => {
+    setConnection("kiro");
+    connection.refreshToken = `kiro-entry-refresh-${sequence}`;
+    let catalogs = 0;
+    mocks.proxyFetch.mockImplementation(async (url) => {
+      if (String(url).includes("ListAvailableModels")) {
+        return ++catalogs === 1 ? json({}, 401) : modelsResponse(url);
+      }
+      if (String(url).includes("ListAvailableProfiles")) return json({ profiles: [{ arn: "arn:aws:codewhisperer:us-east-1:000000000000:profile/test" }] });
+      return json({ accessToken: "refreshed-kiro", expiresIn: 3600 });
+    });
+    if (entry === "dashboard") {
+      const res = await GET(null, { params: { id: connection.id } });
+      expect((await res.json()).models.length).toBeGreaterThan(0);
+    } else {
+      expect((await buildModelsList(["llm"])).length).toBeGreaterThan(0);
+    }
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(4);
+    expect(mocks.proxyFetch.mock.calls[2][0]).toContain("ListAvailableProfiles");
+    expectOnlyProxy();
+  });
   it.each(["gemini", "claude", "openai", "github", "antigravity", "ollama-local",
     "commandcode", "cline", "clinepass", "kiro", "kimchi", "qoder", "qoder-cn", "zed", "cursor",
     "codex", "gemini-cli", "grok-cli"])("routes %s discovery through the connection proxy", async (provider) => {
@@ -175,6 +198,23 @@ describe("saved connection tests and new connection validation", () => {
 });
 
 describe("public models dynamic discovery", () => {
+  it("also applies the Cursor connection proxy in combo preset model discovery", async () => {
+    setConnection("cursor");
+    const res = await previewPresets(new Request("http://localhost/api/combos/presets?source=cursor"));
+    expect(res.status).toBe(200);
+    expectOnlyProxy();
+    expect(http2.connect).not.toHaveBeenCalled();
+  });
+
+  it.each(["cline", "clinepass"])("honors proxyOptions without a custom fetchFn in the %s resolver", async (provider) => {
+    setConnection(provider);
+    const { resolveClineModels, resolveClinepassModels } = await import("../../open-sse/services/clinepassModels.js");
+    const resolve = provider === "cline" ? resolveClineModels : resolveClinepassModels;
+    const models = await resolve(connection, { proxyOptions: { ...connection.providerSpecificData, strictProxy: true } });
+    expect(models.models.length).toBeGreaterThan(0);
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(provider === "cline" ? 2 : 1);
+    expectOnlyProxy();
+  });
   it.each(["commandcode", "cline", "kiro", "github", "zed", "cursor"])("passes the %s connection proxy to its live resolver", async (provider) => {
     setConnection(provider);
     await buildModelsList(["llm"]);

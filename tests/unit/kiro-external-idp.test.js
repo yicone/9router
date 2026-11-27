@@ -15,6 +15,10 @@ describe("Kiro external_idp (CLIProxyAPI) import and refresh", () => {
     vi.clearAllMocks();
     vi.resetModules();
     global.fetch = originalFetch;
+    // Intercept before import: the real proxy module replaces global fetch.
+    vi.doMock("../../open-sse/utils/proxyFetch.js", () => ({
+      proxyAwareFetch: (url, options) => globalThis.fetch(url, options),
+    }));
   });
 
   afterEach(() => {

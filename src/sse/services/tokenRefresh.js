@@ -32,11 +32,11 @@ export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
 // ─── Re-exports wrapped with local logger ─────────────────────────────────────
 
-export const refreshAccessToken = (provider, refreshToken, credentials) =>
-  _refreshAccessToken(provider, refreshToken, credentials, log);
+export const refreshAccessToken = (provider, refreshToken, credentials, proxyOptions) =>
+  _refreshAccessToken(provider, refreshToken, credentials, log, proxyOptions);
 
-export const refreshClaudeOAuthToken = (refreshToken) =>
-  _refreshClaudeOAuthToken(refreshToken, log);
+export const refreshClaudeOAuthToken = (refreshToken, proxyOptions) =>
+  _refreshClaudeOAuthToken(refreshToken, log, proxyOptions);
 
 export const refreshGoogleToken = (refreshToken, clientId, clientSecret, proxyOptions) =>
   _refreshGoogleToken(refreshToken, clientId, clientSecret, log, proxyOptions);
@@ -44,26 +44,26 @@ export const refreshGoogleToken = (refreshToken, clientId, clientSecret, proxyOp
 export const refreshCodexToken = (refreshToken, proxyOptions) =>
   _refreshCodexToken(refreshToken, log, proxyOptions);
 
-export const refreshIflowToken = (refreshToken) =>
-  _refreshIflowToken(refreshToken, log);
+export const refreshIflowToken = (refreshToken, proxyOptions) =>
+  _refreshIflowToken(refreshToken, log, proxyOptions);
 
-export const refreshGitHubToken = (refreshToken) =>
-  _refreshGitHubToken(refreshToken, log);
+export const refreshGitHubToken = (refreshToken, proxyOptions) =>
+  _refreshGitHubToken(refreshToken, log, proxyOptions);
 
-export const refreshCopilotToken = (githubAccessToken) =>
-  _refreshCopilotToken(githubAccessToken, log);
+export const refreshCopilotToken = (githubAccessToken, proxyOptions) =>
+  _refreshCopilotToken(githubAccessToken, log, proxyOptions);
 
-export const refreshKiroToken = (refreshToken, providerSpecificData) =>
-  _refreshKiroToken(refreshToken, providerSpecificData, log);
+export const refreshKiroToken = (refreshToken, providerSpecificData, proxyOptions) =>
+  _refreshKiroToken(refreshToken, providerSpecificData, log, proxyOptions);
 
-export const refreshNousToken = (refreshToken) =>
-  _refreshNousToken(refreshToken, log);
+export const refreshNousToken = (refreshToken, proxyOptions) =>
+  _refreshNousToken(refreshToken, log, proxyOptions);
 
-export const getAccessToken = (provider, credentials) =>
-  _getAccessToken(provider, credentials, log);
+export const getAccessToken = (provider, credentials, proxyOptions) =>
+  _getAccessToken(provider, credentials, log, proxyOptions);
 
-export const refreshTokenByProvider = (provider, credentials) =>
-  _refreshTokenByProvider(provider, credentials, log);
+export const refreshTokenByProvider = (provider, credentials, proxyOptions) =>
+  _refreshTokenByProvider(provider, credentials, log, proxyOptions);
 
 export const formatProviderCredentials = (provider, credentials) =>
   _formatProviderCredentials(provider, credentials, log);

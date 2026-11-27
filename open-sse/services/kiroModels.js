@@ -23,6 +23,7 @@ import { v4 as uuidv4 } from "uuid";
 import { createHash } from "crypto";
 import { refreshKiroToken } from "./tokenRefresh.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
 
 const DEFAULT_REGION = "us-east-1";
 const FETCH_TIMEOUT_MS = 30_000;
@@ -226,9 +227,12 @@ export async function resolveKiroModels(credentials, options = {}) {
     }
   }
 
+  const fetchFn = options.fetchFn || (options.proxyOptions
+    ? (url, init) => proxyAwareFetch(url, init, options.proxyOptions)
+    : undefined);
   let raw;
   try {
-    raw = await fetchKiroCatalogRaw(credentials, options.signal, options.fetchFn);
+    raw = await fetchKiroCatalogRaw(credentials, options.signal, fetchFn);
   } catch (err) {
     if (err && err.status === 401 && credentials.refreshToken) {
       options.log?.info?.("KIRO_MODELS", "Got 401 from Kiro; refreshing token");
@@ -246,7 +250,7 @@ export async function resolveKiroModels(credentials, options = {}) {
           }
         }
         try {
-          raw = await fetchKiroCatalogRaw(next, options.signal, options.fetchFn);
+          raw = await fetchKiroCatalogRaw(next, options.signal, fetchFn);
           // Update the in-memory credential reference too so retry logic uses
           // the fresh token consistently.
           credentials.accessToken = next.accessToken;
