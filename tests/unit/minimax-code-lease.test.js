@@ -235,7 +235,7 @@ describe("minimax-code executor lease wiring", () => {
     const out = await ex.refreshCredentials({ authType: "oauth", refreshToken: "r1" });
 
     expect(out).toEqual({ accessToken: "a", refreshToken: "r2" });
-    expect(refreshMiniMaxMock).toHaveBeenCalledWith("minimax-code", "r1", undefined);
+    expect(refreshMiniMaxMock).toHaveBeenCalledWith("minimax-code", "r1", undefined, null);
     expect(getLeaseTokenMock).not.toHaveBeenCalled();
   });
 });

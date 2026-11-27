@@ -246,15 +246,14 @@ export function formatProviderCredentials(provider, credentials, log) {
   }
 }
 
-export async function getAllAccessTokens(userInfo, log) {
+export async function getAllAccessTokens(userInfo, log, resolveProxyOptions = null) {
   const results = {};
 
   if (userInfo.connections && Array.isArray(userInfo.connections)) {
     for (const connection of userInfo.connections) {
       if (connection.isActive && connection.provider) {
-        const token = await getAccessToken(connection.provider, {
-          refreshToken: connection.refreshToken
-        }, log);
+        const proxyOptions = resolveProxyOptions ? await resolveProxyOptions(connection) : null;
+        const token = await getAccessToken(connection.provider, connection, log, proxyOptions);
 
         if (token) {
           results[connection.provider] = token;

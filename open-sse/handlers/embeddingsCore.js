@@ -5,6 +5,8 @@ import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { getEmbeddingAdapter } from "./embeddingProviders/index.js";
 import { PROVIDER_ID_TO_ALIAS, getModelParams } from "../config/providerModels.js";
 import { resolveInputType } from "../config/embeddingParams.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { getCredentialProxyOptions } from "../utils/credentialProxy.js";
 
 /**
  * Resolve `input_type` for models that declare it (registry `models[].params`).
@@ -30,8 +32,10 @@ export async function handleEmbeddingsCore({
   log,
   onCredentialsRefreshed,
   onRequestSuccess,
+  proxyOptions = getCredentialProxyOptions(credentials),
 }) {
   const { provider, model } = modelInfo;
+  const fetch = (url, options) => proxyOptions ? proxyAwareFetch(url, options, proxyOptions) : globalThis.fetch(url, options);
 
   // Validate input
   const input = body.input;
@@ -101,7 +105,7 @@ export async function handleEmbeddingsCore({
       providerResponse.status === HTTP_STATUS.FORBIDDEN)
   ) {
     const newCredentials = await refreshWithRetry(
-      () => executor.refreshCredentials(credentials, log),
+      () => executor.refreshCredentials(credentials, log, proxyOptions),
       3,
       log
     );

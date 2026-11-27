@@ -60,7 +60,7 @@ export class MinimaxCodeExecutor extends DefaultExecutor {
   // path unchanged. OAuth mode: route through REFRESH_HANDLERS' handler
   // (single-use refresh tokens, deduped by token value) instead of the
   // generic grant builder — the default path would re-send a spent token.
-  async refreshCredentials(credentials, log) {
+  async refreshCredentials(credentials, log, proxyOptions = null) {
     if (isLeaseConnection(credentials)) {
       try {
         invalidateLeaseToken(credentials, "upstream 401", log);
@@ -72,6 +72,6 @@ export class MinimaxCodeExecutor extends DefaultExecutor {
       }
     }
     if (!credentials?.refreshToken) return null;
-    return refreshMiniMaxCodeToken(this.provider, credentials.refreshToken, log);
+    return refreshMiniMaxCodeToken(this.provider, credentials.refreshToken, log, proxyOptions);
   }
 }

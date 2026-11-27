@@ -5,7 +5,7 @@ import { getProviderConnectionById, updateProviderConnection } from "@/lib/local
 import { getUsageForProvider } from "open-sse/services/usage.js";
 import { isUnrecoverableRefreshError } from "open-sse/services/tokenRefresh.js";
 import { getExecutor } from "open-sse/executors/index.js";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { resolveProviderProxyOptions } from "@/lib/network/providerFetch.js";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
 
@@ -49,6 +49,11 @@ export async function refreshAndUpdateCredentials(connection, force = false, pro
 
   if (!needsRefresh) {
     return { connection, refreshed: false };
+  }
+
+  proxyOptions ??= await resolveProviderProxyOptions(connection.providerSpecificData || {});
+  if (proxyOptions.connectionProxyEnabled || proxyOptions.proxyPoolId || proxyOptions.vercelRelayUrl) {
+    proxyOptions = { ...proxyOptions, strictProxy: true };
   }
 
   // Use executor's refreshCredentials method (with optional proxy)
@@ -159,15 +164,7 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-    const proxyOptions = {
-      connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-      connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-      connectionNoProxy: proxyConfig.connectionNoProxy || "",
-      vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-      strictProxy: false,
-    };
+    const proxyOptions = await resolveProviderProxyOptions(connection.providerSpecificData || {});
 
     // Refresh credentials only for OAuth connections (apikey has no token refresh)
     if (isOAuth) {

@@ -3,11 +3,18 @@ import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 
 // Discovery and credential probes must test the configured route, rather than
 // silently succeeding over the direct interface when that route is broken.
-export async function createProviderFetch(providerSpecificData = {}) {
-  const proxy = await resolveConnectionProxyConfig(providerSpecificData);
+export async function resolveProviderProxyOptions(providerSpecificData = {}) {
+  const proxy = await resolveConnectionProxyConfig({
+    ...providerSpecificData,
+    proxyPoolId: providerSpecificData.proxyPoolId || providerSpecificData.connectionProxyPoolId,
+  });
   if (proxy.source === "error") throw new Error("Unable to resolve connection proxy");
   const configured = Boolean(proxy.proxyPoolId || proxy.connectionProxyEnabled || proxy.vercelRelayUrl);
-  const proxyOptions = configured ? { ...proxy, strictProxy: true } : proxy;
+  return configured ? { ...proxy, strictProxy: true } : proxy;
+}
+
+export async function createProviderFetch(providerSpecificData = {}) {
+  const proxyOptions = await resolveProviderProxyOptions(providerSpecificData);
   const fetchFn = (url, options) => fetchWithConnectionProxy(url, options, proxyOptions);
   fetchFn.proxyOptions = proxyOptions;
   return fetchFn;
