@@ -344,29 +344,30 @@ export function getFreshRetryDispatcher(insecure = false) {
   );
 }
 
-/**
- * Create proxy or direct dispatcher lazily (undici-compatible).
- * Always returns a dispatcher — the direct path needs the custom Agent too,
- * otherwise the default global agent's ClientHello gets RST-ed by DPI.
- */
-async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = false) {
+/** Create an independently owned proxy agent with the shared TLS policy. */
+export async function createProxyAgent(proxyUrl, insecure = false, allowH2 = false) {
+  const { ProxyAgent } = await import("undici");
+  return new ProxyAgent({
+    uri: normalizeProxyUrl(proxyUrl),
+    connect: EYEBALLS_CONNECT,
+    ...(allowH2 ? { allowH2: true } : {}),
+    requestTls: { ecdhCurve: TLS_ECDH_CURVE, ...(allowH2 ? { allowH2: true } : {}), ...(insecure ? { rejectUnauthorized: false } : {}) },
+  });
+}
+
+async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = false, allowH2 = false) {
   const normalized = normalizeProxyUrl(proxyUrl);
   if (!normalized) {
     return forceFreshSocket ? getFreshRetryDispatcher(insecure) : getDirectDispatcher(insecure);
   }
 
-  const key = `${normalized}::${insecure ? "insecure" : "secure"}`;
+  const key = `${normalized}::${insecure ? "insecure" : "secure"}::${allowH2 ? "h2" : "h1"}`;
   if (!proxyDispatchers.has(key)) {
     // Evict oldest entry if max size reached
     if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
       proxyDispatchers.delete(proxyDispatchers.keys().next().value);
     }
-    const { ProxyAgent } = await import("undici");
-    const dispatcher = new ProxyAgent({
-      uri: normalized,
-      connect: EYEBALLS_CONNECT,
-      requestTls: { ecdhCurve: TLS_ECDH_CURVE, ...(insecure ? { rejectUnauthorized: false } : {}) },
-    });
+    const dispatcher = await createProxyAgent(normalized, insecure, allowH2);
     proxyDispatchers.set(key, dispatcher);
   }
 
@@ -382,7 +383,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     // Protocol adapters may need Node's HTTP/1 transport on the direct path.
     // Keep proxy/no-proxy resolution and strict-proxy enforcement here.
     if (!proxyUrl && options.directFetch) return await options.directFetch(url, options);
-    const dispatcher = await getDispatcher(proxyUrl, false, forceFreshSocket);
+    const dispatcher = await getDispatcher(proxyUrl, false, forceFreshSocket, options.allowH2 === true);
     return await rawFetch(url, { ...options, dispatcher });
   } catch (err) {
     const isStrictSsl = options.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
@@ -392,7 +393,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
       }
       // ponytail: in-memory insecure agent fallback for self-signed MITM corporate/antivirus certs
       console.warn(`[ProxyFetch] TLS cert verification failed (${err.cause?.code || err.code}), retrying with insecure TLS: ${url}`);
-      const insecureDispatcher = await getDispatcher(proxyUrl, true, forceFreshSocket);
+      const insecureDispatcher = await getDispatcher(proxyUrl, true, forceFreshSocket, options.allowH2 === true);
       return await rawFetch(url, { ...options, dispatcher: insecureDispatcher });
     }
 
@@ -516,6 +517,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${via || safeProxyHost(proxyUrl)} | status=${res?.status}`);
       return res;
     } catch (err) {
+      if (options.signal?.aborted || err.name === "AbortError") throw err;
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${err.message}`);
       }
@@ -530,6 +532,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       try {
         return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
       } catch (proxyError) {
+        if (options.signal?.aborted || proxyError.name === "AbortError") throw proxyError;
         if (proxyOptions?.strictProxy === true) {
           throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
         }
@@ -550,6 +553,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     try {
       return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
     } catch (proxyError) {
+      if (options.signal?.aborted || proxyError.name === "AbortError") throw proxyError;
       // If strictProxy is enabled, fail hard instead of falling back to direct
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);

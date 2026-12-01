@@ -5,8 +5,15 @@ import { dedupRefresh } from "./dedup.js";
 import { buildExternalIdpRefreshParams } from "../../../src/lib/oauth/kiroExternalIdp.js";
 import { buildKiroIdentityHeaders } from "../../shared/kiroIdentity.js";
 
+function createRefreshFetch(proxyOptions) {
+  if (!proxyOptions) return globalThis.fetch;
+  return (url, options = {}) => proxyAwareFetch(url, {
+    ...options, signal: options.signal ?? AbortSignal.timeout(15_000),
+  }, proxyOptions);
+}
+
 let _xaiServiceSingleton = null;
-export async function refreshXaiToken(refreshToken, log) {
+export async function refreshXaiToken(refreshToken, log, proxyOptions = null) {
   if (!refreshToken) return null;
   return dedupRefresh("xai", refreshToken, async () => {
     try {
@@ -14,7 +21,9 @@ export async function refreshXaiToken(refreshToken, log) {
         const mod = await import("../../../src/lib/oauth/services/xai.js");
         _xaiServiceSingleton = new mod.XaiService();
       }
-      const tokens = await _xaiServiceSingleton.refreshAccessToken(refreshToken);
+      const tokens = await _xaiServiceSingleton.refreshAccessToken(refreshToken, proxyOptions
+        ? createRefreshFetch(proxyOptions)
+        : undefined);
       return {
         accessToken: tokens.access_token,
         refreshToken: tokens.refresh_token || refreshToken,
@@ -83,7 +92,8 @@ function buildRefreshBody(profile, config, refreshToken) {
   return { format: "form", body: new URLSearchParams(payload) };
 }
 
-export async function refreshAccessToken(provider, refreshToken, credentials, log) {
+export async function refreshAccessToken(provider, refreshToken, credentials, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   const config = PROVIDERS[provider];
   const profile = REFRESH_PROFILES[provider] || {};
   const url = resolveRefreshUrl(provider, config, profile);
@@ -144,11 +154,12 @@ export async function refreshAccessToken(provider, refreshToken, credentials, lo
 
 // CLIProxyAPI DeviceFlowClient.RefreshToken: form body (no client_secret) + X-Msh-* headers
 // Delegate to refreshAccessToken("kimi", ...) — profile carries the X-Msh headers.
-export async function refreshKimiToken(refreshToken, credentials, log) {
-  return refreshAccessToken("kimi", refreshToken, credentials, log);
+export async function refreshKimiToken(refreshToken, credentials, log, proxyOptions = null) {
+  return refreshAccessToken("kimi", refreshToken, credentials, log, proxyOptions);
 }
 
-export async function refreshClineToken(refreshToken, log) {
+export async function refreshClineToken(refreshToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
 
   return dedupRefresh("cline", refreshToken, async () => {
@@ -196,11 +207,12 @@ export async function refreshClineToken(refreshToken, log) {
 }
 
 // Claude OAuth: JSON body, client_id only. Delegate to refreshAccessToken("claude", ...).
-export async function refreshClaudeOAuthToken(refreshToken, log) {
-  return refreshAccessToken("claude", refreshToken, {}, log);
+export async function refreshClaudeOAuthToken(refreshToken, log, proxyOptions = null) {
+  return refreshAccessToken("claude", refreshToken, {}, log, proxyOptions);
 }
 
-export async function refreshGoogleToken(refreshToken, clientId, clientSecret, log) {
+export async function refreshGoogleToken(refreshToken, clientId, clientSecret, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
   return dedupRefresh(`google:${clientId}`, refreshToken, async () => {
   try {
@@ -255,7 +267,8 @@ export function classifyOAuthRefreshError(errorText = "", status = 0) {
   return { status, code, description, permanent };
 }
 
-export async function refreshCodexToken(refreshToken, log) {
+export async function refreshCodexToken(refreshToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
   return dedupRefresh("codex", refreshToken, async () => {
     try {
@@ -314,12 +327,12 @@ export async function refreshCodexToken(refreshToken, log) {
   }, log);
 }
 
-async function resolveKiroProfileArnPatch(providerSpecificData, accessToken, refreshedArn) {
+async function resolveKiroProfileArnPatch(providerSpecificData, accessToken, refreshedArn, proxyOptions) {
   if (providerSpecificData?.profileArn) return {};
   let profileArn = refreshedArn?.trim?.() || null;
   if (!profileArn) {
-    const { fetchKiroProfileArn } = await import("../../../src/lib/oauth/providers.js");
-    profileArn = await fetchKiroProfileArn(accessToken);
+    const { fetchKiroProfileArn } = await import("../../../src/lib/oauth/providerHelpers.js");
+    profileArn = await fetchKiroProfileArn(accessToken, proxyOptions);
   }
   return profileArn ? { providerSpecificData: { profileArn } } : {};
 }
@@ -415,7 +428,7 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken || refreshToken,
       expiresIn: tokens.expiresIn,
-      ...(await resolveKiroProfileArnPatch(providerSpecificData, tokens.accessToken, tokens.profileArn)),
+      ...(await resolveKiroProfileArnPatch(providerSpecificData, tokens.accessToken, tokens.profileArn, proxyOptions)),
     };
   }
 
@@ -451,22 +464,23 @@ export async function refreshKiroToken(refreshToken, providerSpecificData, log, 
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken || refreshToken,
     expiresIn: tokens.expiresIn,
-    ...(await resolveKiroProfileArnPatch(providerSpecificData, tokens.accessToken, tokens.profileArn)),
+    ...(await resolveKiroProfileArnPatch(providerSpecificData, tokens.accessToken, tokens.profileArn, proxyOptions)),
   };
   }, log);
 }
 
 // iFlow: Basic Auth + client_id+client_secret in body. Delegate to refreshAccessToken("iflow", ...).
-export async function refreshIflowToken(refreshToken, log) {
-  return refreshAccessToken("iflow", refreshToken, {}, log);
+export async function refreshIflowToken(refreshToken, log, proxyOptions = null) {
+  return refreshAccessToken("iflow", refreshToken, {}, log, proxyOptions);
 }
 
 // GitHub: optional client_secret. Delegate to refreshAccessToken("github", ...).
-export async function refreshGitHubToken(refreshToken, log) {
-  return refreshAccessToken("github", refreshToken, {}, log);
+export async function refreshGitHubToken(refreshToken, log, proxyOptions = null) {
+  return refreshAccessToken("github", refreshToken, {}, log, proxyOptions);
 }
 
-export async function refreshCopilotToken(githubAccessToken, log) {
+export async function refreshCopilotToken(githubAccessToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!githubAccessToken) return null;
   return dedupRefresh("copilot", githubAccessToken, async () => {
   try {
@@ -513,7 +527,8 @@ export async function refreshCopilotToken(githubAccessToken, log) {
 // CodeBuddy (Tencent) refresh — POST /v2/plugin/auth/token/refresh with the
 // refresh token carried in the X-Refresh-Token header (not a form body),
 // matching the official CodeBuddy CLI. Response: { code: 0, data: <token> }.
-export async function refreshCodebuddyToken(refreshToken, log) {
+export async function refreshCodebuddyToken(refreshToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
   return dedupRefresh("codebuddy-cn", refreshToken, async () => {
     const oauth = PROVIDER_OAUTH["codebuddy-cn"] || {};
@@ -564,7 +579,8 @@ export async function refreshCodebuddyToken(refreshToken, log) {
   }, log);
 }
 
-export async function refreshCodebuddyIntlToken(refreshToken, log) {
+export async function refreshCodebuddyIntlToken(refreshToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
   return dedupRefresh("codebuddy-intl", refreshToken, async () => {
     const oauth = PROVIDER_OAUTH["codebuddy-intl"] || {};
@@ -617,7 +633,8 @@ export async function refreshCodebuddyIntlToken(refreshToken, log) {
 
 // Trae refresh — POST ExchangeToken with JSON body {ClientID, RefreshToken, ClientSecret, UserID}.
 // Response: {Result: {AccessToken, RefreshToken, TokenType, ExpiresAt}}.
-export async function refreshTraeToken(refreshToken, credentials, log) {
+export async function refreshTraeToken(refreshToken, credentials, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
   const oauth = PROVIDER_OAUTH.trae || {};
   const url = oauth.exchangeTokenUrl || oauth.tokenUrl;
@@ -720,7 +737,8 @@ const MINIMAX_CODE_SITES = {
   "minimax-code-global": "https://account.minimax.io/oauth2/token",
 };
 
-export async function refreshMiniMaxCodeToken(provider, refreshToken, log) {
+export async function refreshMiniMaxCodeToken(provider, refreshToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   const tokenUrl = MINIMAX_CODE_SITES[provider];
   if (!tokenUrl || !refreshToken) return null;
   return dedupRefresh(provider, refreshToken, async () => {
@@ -770,7 +788,8 @@ export async function refreshMiniMaxCodeToken(provider, refreshToken, log) {
 
 // ── Nous Research Portal (hermes-cli) ────────────────────────────────────────
 // Flow: refresh_token → new access_token → mint fresh agent_key.
-export async function refreshNousToken(refreshToken, log) {
+export async function refreshNousToken(refreshToken, log, proxyOptions = null) {
+  const fetch = createRefreshFetch(proxyOptions);
   if (!refreshToken) return null;
   return dedupRefresh("nous", refreshToken, async () => {
     try {

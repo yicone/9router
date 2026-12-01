@@ -1,5 +1,3 @@
-import { getProxyPoolById } from "@/models";
-
 // Safely normalize any value into a trimmed string.
 function normalizeString(value) {
   if (value === undefined || value === null) return "";
@@ -89,6 +87,7 @@ export async function resolveConnectionProxyConfig(
      * -----------------------------
      */
     if (proxyPoolId) {
+      const { getProxyPoolById } = await import("@/models");
       const proxyPool = await getProxyPoolById(proxyPoolId);
 
       const proxyUrl = normalizeString(proxyPool?.proxyUrl);

@@ -200,7 +200,7 @@ describe("minimax-code refresh handler", () => {
     const ex = getExecutor("minimax-code-global");
     refreshMiniMaxMock.mockResolvedValue({ accessToken: "a2", refreshToken: "r2", expiresIn: 3600 });
     const out = await ex.refreshCredentials({ refreshToken: "r1" });
-    expect(refreshMiniMaxMock).toHaveBeenCalledWith("minimax-code-global", "r1", undefined);
+    expect(refreshMiniMaxMock).toHaveBeenCalledWith("minimax-code-global", "r1", undefined, null);
     expect(out.accessToken).toBe("a2");
   });
 

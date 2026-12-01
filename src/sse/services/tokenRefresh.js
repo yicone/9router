@@ -32,44 +32,44 @@ export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
 // ─── Re-exports wrapped with local logger ─────────────────────────────────────
 
-export const refreshAccessToken = (provider, refreshToken, credentials) =>
-  _refreshAccessToken(provider, refreshToken, credentials, log);
+export const refreshAccessToken = async (provider, refreshToken, credentials, proxyOptions) =>
+  _refreshAccessToken(provider, refreshToken, credentials, log, await resolveRefreshProxyOptions(credentials, proxyOptions));
 
-export const refreshClaudeOAuthToken = (refreshToken) =>
-  _refreshClaudeOAuthToken(refreshToken, log);
+export const refreshClaudeOAuthToken = (refreshToken, proxyOptions) =>
+  _refreshClaudeOAuthToken(refreshToken, log, proxyOptions);
 
-export const refreshGoogleToken = (refreshToken, clientId, clientSecret) =>
-  _refreshGoogleToken(refreshToken, clientId, clientSecret, log);
+export const refreshGoogleToken = (refreshToken, clientId, clientSecret, proxyOptions) =>
+  _refreshGoogleToken(refreshToken, clientId, clientSecret, log, proxyOptions);
 
-export const refreshCodexToken = (refreshToken) =>
-  _refreshCodexToken(refreshToken, log);
+export const refreshCodexToken = (refreshToken, proxyOptions) =>
+  _refreshCodexToken(refreshToken, log, proxyOptions);
 
-export const refreshIflowToken = (refreshToken) =>
-  _refreshIflowToken(refreshToken, log);
+export const refreshIflowToken = (refreshToken, proxyOptions) =>
+  _refreshIflowToken(refreshToken, log, proxyOptions);
 
-export const refreshGitHubToken = (refreshToken) =>
-  _refreshGitHubToken(refreshToken, log);
+export const refreshGitHubToken = (refreshToken, proxyOptions) =>
+  _refreshGitHubToken(refreshToken, log, proxyOptions);
 
-export const refreshCopilotToken = (githubAccessToken) =>
-  _refreshCopilotToken(githubAccessToken, log);
+export const refreshCopilotToken = (githubAccessToken, proxyOptions) =>
+  _refreshCopilotToken(githubAccessToken, log, proxyOptions);
 
-export const refreshKiroToken = (refreshToken, providerSpecificData) =>
-  _refreshKiroToken(refreshToken, providerSpecificData, log);
+export const refreshKiroToken = async (refreshToken, providerSpecificData, proxyOptions) =>
+  _refreshKiroToken(refreshToken, providerSpecificData, log, await resolveRefreshProxyOptions({ providerSpecificData }, proxyOptions));
 
-export const refreshNousToken = (refreshToken) =>
-  _refreshNousToken(refreshToken, log);
+export const refreshNousToken = (refreshToken, proxyOptions) =>
+  _refreshNousToken(refreshToken, log, proxyOptions);
 
-export const getAccessToken = (provider, credentials) =>
-  _getAccessToken(provider, credentials, log);
+export const getAccessToken = async (provider, credentials, proxyOptions) =>
+  _getAccessToken(provider, credentials, log, await resolveRefreshProxyOptions(credentials, proxyOptions));
 
-export const refreshTokenByProvider = (provider, credentials) =>
-  _refreshTokenByProvider(provider, credentials, log);
+export const refreshTokenByProvider = async (provider, credentials, proxyOptions) =>
+  _refreshTokenByProvider(provider, credentials, log, await resolveRefreshProxyOptions(credentials, proxyOptions));
 
 export const formatProviderCredentials = (provider, credentials) =>
   _formatProviderCredentials(provider, credentials, log);
 
 export const getAllAccessTokens = (userInfo) =>
-  _getAllAccessTokens(userInfo, log);
+  _getAllAccessTokens(userInfo, log, resolveRefreshProxyOptions);
 
 export const shouldRefreshCredentials = (provider, credentials) =>
   _shouldRefreshCredentials(provider, credentials);
@@ -90,6 +90,22 @@ export function releaseConnection(connectionId) {
 }
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
+
+function proxyIntended(data) {
+  return Boolean(data?.connectionProxyEnabled || data?.vercelRelayUrl
+    || (data?.proxyPoolId && data.proxyPoolId !== "__none__")
+    || (data?.connectionProxyPoolId && data.connectionProxyPoolId !== "__none__"));
+}
+
+async function resolveRefreshProxyOptions(credentials, explicit) {
+  const data = credentials?.providerSpecificData || {};
+  if (explicit && (proxyIntended(explicit) || !proxyIntended(data))) {
+    return proxyIntended(explicit) && explicit.strictProxy !== true ? { ...explicit, strictProxy: true } : explicit;
+  }
+  if (!proxyIntended(data)) return null;
+  const { resolveProviderProxyOptions } = await import("@/lib/network/providerFetch.js");
+  return resolveProviderProxyOptions(data);
+}
 
 /**
  * Compute an ISO expiry timestamp from a relative expiresIn (seconds).
@@ -125,7 +141,7 @@ function needsProjectId(provider) {
  * @param {string} connectionId
  * @param {string} accessToken
  */
-function _refreshProjectId(provider, connectionId, accessToken) {
+function _refreshProjectId(provider, connectionId, accessToken, proxyOptions) {
   if (!needsProjectId(provider) || !connectionId || !accessToken) return;
 
   // Invalidate the stale cached entry so getProjectIdForConnection does a real fetch
@@ -135,7 +151,7 @@ function _refreshProjectId(provider, connectionId, accessToken) {
   // Eagerly fetching projectId across multiple accounts simultaneously triggers Google Cloud anti-abuse / rate limits.
   // Runtime handlers (e.g. chat handler) will lazily call getProjectIdForConnection() on demand.
   if (process.env.EAGER_PROJECT_ID_REFRESH === "true") {
-    getProjectIdForConnection(connectionId, accessToken, provider)
+    getProjectIdForConnection(connectionId, accessToken, provider, proxyOptions)
       .then((projectId) => {
         if (!projectId) return;
         updateProviderCredentials(connectionId, { projectId }).catch((err) => {
@@ -228,6 +244,7 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
  */
 export async function checkAndRefreshToken(provider, credentials, options = {}) {
   let creds = { ...credentials };
+  let proxyCredentials = creds;
   if (!creds.connectionId && creds.id) {
     creds.connectionId = creds.id;
   }
@@ -235,7 +252,10 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
   // Adopt latest DB tokens: OpenAI rotates the refresh token on every refresh, and
   // refreshing with a stale snapshot (reuse) revokes the whole session → account logout.
   if (creds.connectionId) {
-    const latest = await getProviderConnectionById(creds.connectionId).catch(() => null);
+    const latest = await getProviderConnectionById(creds.connectionId);
+    // The database record is the current proxy configuration even when no token
+    // rotation occurred. Keep account-selection metadata on the returned creds.
+    if (latest?.providerSpecificData) proxyCredentials = latest;
     const latestRefreshMs = Date.parse(latest?.lastRefreshAt || "");
     const credsRefreshMs = Date.parse(creds.lastRefreshAt || "");
     const dbIsNewer = Number.isFinite(latestRefreshMs)
@@ -252,6 +272,8 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
   }
 
   const force = options?.force === true;
+  let proxyPromise;
+  const connectionProxy = () => proxyPromise ??= resolveRefreshProxyOptions(proxyCredentials, options.proxyOptions);
 
   // ── 1. Regular access-token expiry ────────────────────────────────────────
   if (force || _shouldRefreshCredentials(provider, creds)) {
@@ -266,7 +288,8 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
       lastRefreshAt: creds.lastRefreshAt || null,
     });
 
-    const newCreds = await _refreshProviderCredentials(provider, creds, log);
+    const proxyOptions = await connectionProxy();
+    const newCreds = await _refreshProviderCredentials(provider, creds, log, proxyOptions);
     if (newCreds?.accessToken || newCreds?.apiKey || newCreds?.copilotToken) {
       const mergedCreds = {
         ...newCreds,
@@ -288,7 +311,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
       };
 
       // Non-blocking: refresh projectId with the new access token
-      _refreshProjectId(provider, creds.connectionId, creds.accessToken);
+      _refreshProjectId(provider, creds.connectionId, creds.accessToken, proxyOptions);
     }
   }
 
@@ -307,7 +330,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
         expiresIn: copilotToken ? Math.round(remaining / 1000) : "missing",
       });
 
-      const copilotTokenResult = await refreshCopilotToken(creds.accessToken);
+      const copilotTokenResult = await refreshCopilotToken(creds.accessToken, await connectionProxy());
       if (copilotTokenResult) {
         const updatedSpecific = {
           ...creds.providerSpecificData,
@@ -338,10 +361,11 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
  * @returns {Promise<object|null>} merged credentials or the raw GitHub credentials on Copilot failure
  */
 export async function refreshGitHubAndCopilotTokens(credentials) {
-  const newGitHubCreds = await refreshGitHubToken(credentials.refreshToken);
+  const proxyOptions = await resolveRefreshProxyOptions(credentials);
+  const newGitHubCreds = await refreshGitHubToken(credentials.refreshToken, proxyOptions);
   if (!newGitHubCreds?.accessToken) return newGitHubCreds;
 
-  const copilotToken = await refreshCopilotToken(newGitHubCreds.accessToken);
+  const copilotToken = await refreshCopilotToken(newGitHubCreds.accessToken, proxyOptions);
   if (!copilotToken) return newGitHubCreds;
 
   return {

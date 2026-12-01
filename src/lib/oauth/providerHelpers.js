@@ -52,10 +52,13 @@ function extractEmailFromAccessToken(accessToken) {
   return payload.email || payload.preferred_username || payload.sub || undefined;
 }
 
-export async function fetchKiroProfileArn(accessToken) {
+export async function fetchKiroProfileArn(accessToken, proxyOptions = null) {
   if (!accessToken) return null;
   try {
-    const response = await fetch("https://codewhisperer.us-east-1.amazonaws.com/ListAvailableProfiles", {
+    const fetchFn = proxyOptions
+      ? (url, options) => import("open-sse/utils/proxyFetch.js").then(({ proxyAwareFetch }) => proxyAwareFetch(url, options, proxyOptions))
+      : globalThis.fetch;
+    const response = await fetchFn("https://codewhisperer.us-east-1.amazonaws.com/ListAvailableProfiles", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -64,6 +67,7 @@ export async function fetchKiroProfileArn(accessToken) {
         ...buildKiroIdentityHeaders({ accessToken }),
       },
       body: JSON.stringify({ maxResults: 10 }),
+      signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) return null;
     const data = await response.json();

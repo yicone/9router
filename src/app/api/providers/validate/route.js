@@ -1,3 +1,4 @@
+import { createProviderFetch } from "@/lib/network/providerFetch.js";
 import { NextResponse } from "next/server";
 import { ACCEPT_ENCODING } from "open-sse/utils/zstdCompat.js";
 import { getProviderNodeById } from "@/models";
@@ -18,7 +19,7 @@ import { validateHuggingFaceToken } from "@/lib/huggingface";
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
 // Returns true if API key is accepted (status !== 401 && !== 403).
-async function probeWebProvider(provider, apiKey) {
+async function probeWebProvider(provider, apiKey, fetch) {
   const p = AI_PROVIDERS[provider];
   if (!p) return null;
   // Skip if provider has dual-purpose (LLM + search), let LLM validate handle it
@@ -53,7 +54,7 @@ async function probeWebProvider(provider, apiKey) {
 
 // Probe a media provider (tts/embedding/stt/image/video) using *Config.
 // Returns true if API key is accepted; null to skip (let default handler decide).
-async function probeMediaProvider(provider, apiKey) {
+async function probeMediaProvider(provider, apiKey, fetch) {
   const p = AI_PROVIDERS[provider];
   if (!p) return null;
   const MEDIA_KINDS = new Set(["tts", "embedding", "stt", "image", "video", "music", "imageToText"]);
@@ -106,6 +107,7 @@ export async function POST(request) {
       return NextResponse.json({ error: "Provider and API key required" }, { status: 400 });
     }
 
+    const fetch = await createProviderFetch(providerSpecificData || {});
     let isValid = false;
     let error = null;
 
@@ -254,7 +256,7 @@ export async function POST(request) {
       }
 
       if (provider === "huggingface") {
-        const result = await validateHuggingFaceToken(apiKey);
+        const result = await validateHuggingFaceToken(apiKey, fetch);
         return NextResponse.json({
           valid: result.valid,
           error: result.error,
@@ -262,7 +264,7 @@ export async function POST(request) {
       }
 
       // Generic probe for webSearch/webFetch providers (config-driven)
-      const webResult = await probeWebProvider(provider, apiKey);
+      const webResult = await probeWebProvider(provider, apiKey, fetch);
       if (webResult !== null) {
         return NextResponse.json({
           valid: webResult,
@@ -271,7 +273,7 @@ export async function POST(request) {
       }
 
       // Generic probe for tts/embedding providers (config-driven)
-      const mediaResult = await probeMediaProvider(provider, apiKey);
+      const mediaResult = await probeMediaProvider(provider, apiKey, fetch);
       if (mediaResult !== null) {
         return NextResponse.json({
           valid: mediaResult,
@@ -641,8 +643,8 @@ export async function POST(request) {
           // PAT (pt-...) needs the job-token exchange before it can sign
           // anything — the generic OpenAI-compat probe below can't validate it.
           try {
-            const resolved = await resolveQoderCredentials({ provider, apiKey, providerSpecificData }, null, AbortSignal.timeout(8000));
-            const result = await resolveQoderModels(resolved, { forceRefresh: true });
+            const resolved = await resolveQoderCredentials({ provider, apiKey, providerSpecificData }, fetch.proxyOptions, AbortSignal.timeout(8000));
+            const result = await resolveQoderModels(resolved, { forceRefresh: true, proxyOptions: fetch.proxyOptions });
             isValid = !!result?.models?.length;
           } catch (err) {
             isValid = false;
