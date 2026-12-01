@@ -55,18 +55,37 @@ function modelsResponse(url) {
     free: [{ id: "cline-free/proxy-model" }],
   });
 }
-function expectOnlyProxy() {
+function isNoAuthOpenCodeCatalogRequest(url, options = {}) {
+  return String(url) === "https://opencode.ai/zen/v1/models"
+    && options?.cache === "no-store"
+    && options?.headers?.["x-opencode-client"] === "desktop";
+}
+
+function expectOnlyProxy({ allowNoAuthOpenCodeCatalog = false } = {}) {
   expect(mocks.proxyFetch).toHaveBeenCalled();
   for (const [, options, proxy] of mocks.proxyFetch.mock.calls) {
     expect(proxy).toMatchObject({ connectionProxyEnabled: true, connectionProxyUrl: proxyUrl, strictProxy: true });
     // Underlying services may supply their own cancellation signal.
     expect(options).toBeDefined();
   }
-  expect(globalThis.fetch).not.toHaveBeenCalled();
+  if (allowNoAuthOpenCodeCatalog) {
+    // buildModelsList always injects a synthetic no-auth OpenCode connection
+    // with no proxy, so its live catalog goes through createProviderFetch({})
+    // and lands on globalThis.fetch. That is baseline behavior, not a
+    // connection-proxy bypass: every other direct fetch must still fail.
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    const [url, options] = globalThis.fetch.mock.calls[0];
+    expect(isNoAuthOpenCodeCatalogRequest(url, options)).toBe(true);
+  } else {
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  }
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Unexpected direct fetch"); }));
+  vi.stubGlobal("fetch", vi.fn((url, options) => {
+    if (isNoAuthOpenCodeCatalogRequest(url, options)) return modelsResponse(url);
+    throw new Error(`Unexpected direct fetch: ${url}`);
+  }));
   vi.spyOn(http2, "connect").mockImplementation(() => { throw new Error("Unexpected direct h2"); });
   mocks.proxyFetch.mockImplementation(async (url) => modelsResponse(url));
   mocks.pool.mockResolvedValue(null);
@@ -95,7 +114,7 @@ describe("saved connection models route", () => {
     }
     expect(mocks.proxyFetch).toHaveBeenCalledTimes(4);
     expect(mocks.proxyFetch.mock.calls[2][0]).toContain("ListAvailableProfiles");
-    expectOnlyProxy();
+    expectOnlyProxy({ allowNoAuthOpenCodeCatalog: entry === "public" });
   });
   it.each(["gemini", "claude", "openai", "github", "antigravity", "ollama-local",
     "commandcode", "cline", "clinepass", "kiro", "kimchi", "qoder", "qoder-cn", "zed", "cursor",
@@ -218,7 +237,7 @@ describe("public models dynamic discovery", () => {
   it.each(["commandcode", "cline", "kiro", "github", "zed", "cursor"])("passes the %s connection proxy to its live resolver", async (provider) => {
     setConnection(provider);
     await buildModelsList(["llm"]);
-    expectOnlyProxy();
+    expectOnlyProxy({ allowNoAuthOpenCodeCatalog: true });
     expect(http2.connect).not.toHaveBeenCalled();
   });
 });
