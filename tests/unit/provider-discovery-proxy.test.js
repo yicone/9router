@@ -1,11 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import http2 from "node:http2";
+import fs from "node:fs";
 import { encodeField } from "../../open-sse/utils/cursorProtobuf.js";
 
 const mocks = vi.hoisted(() => ({
   connection: vi.fn(), update: vi.fn(), pool: vi.fn(), node: vi.fn(), proxyFetch: vi.fn(),
   connections: vi.fn(),
 }));
+// Use a private cache directory even while importing the real route/cache.
+// Mocked DB records alone do not isolate the shared on-disk live catalog.
+const cacheFixture = vi.hoisted(() => ({ dir: null }));
+vi.mock("@/lib/dataDir.js", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  cacheFixture.dir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-discovery-proxy-"));
+  return { getDataDir: () => cacheFixture.dir, DATA_DIR: cacheFixture.dir };
+});
 vi.mock("next/server", () => ({ NextResponse: { json: (data, init) => Response.json(data, init) } }));
 vi.mock("@/models", () => ({
   getProviderConnectionById: mocks.connection, getProxyPoolById: mocks.pool, getProviderNodeById: mocks.node,
@@ -26,6 +37,7 @@ const { testSingleConnection } = await import("../../src/app/api/providers/[id]/
 const { POST: validate } = await import("../../src/app/api/providers/validate/route.js");
 const { POST: validateNode } = await import("../../src/app/api/provider-nodes/validate/route.js");
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
+const { clearLiveModelsMemoryCache, liveModelsCacheFile, V1_MODELS_LIVE_CACHE_TTL_MS } = await import("../../src/lib/v1ModelsLiveCache.js");
 const { GET: previewPresets } = await import("../../src/app/api/combos/presets/route.js");
 
 const proxyUrl = "http://127.0.0.1:7890";
@@ -81,6 +93,8 @@ function expectOnlyProxy({ allowNoAuthOpenCodeCatalog = false } = {}) {
   }
 }
 beforeEach(() => {
+  clearLiveModelsMemoryCache();
+  fs.rmSync(liveModelsCacheFile(), { force: true });
   vi.clearAllMocks();
   vi.stubGlobal("fetch", vi.fn((url, options) => {
     if (isNoAuthOpenCodeCatalogRequest(url, options)) return modelsResponse(url);
@@ -93,6 +107,7 @@ beforeEach(() => {
   setConnection("gemini");
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterAll(() => { fs.rmSync(cacheFixture.dir, { recursive: true, force: true }); });
 
 describe("saved connection models route", () => {
   it.each(["dashboard", "public"])("keeps Kiro catalog, refresh, profile and retry proxied through the %s entry", async (entry) => {
@@ -238,6 +253,42 @@ describe("public models dynamic discovery", () => {
     setConnection(provider);
     await buildModelsList(["llm"]);
     expectOnlyProxy({ allowNoAuthOpenCodeCatalog: true });
+    expect(http2.connect).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("public discovery with the real shared live catalog cache", () => {
+  it.each(["memory", "disk", "expired"])("keeps the proxy and public catalog contracts on a %s cache", async (mode) => {
+    setConnection("cursor");
+    // Cacheable public fixture: unlike proxy-model, big-pickle passes the
+    // OpenCode free-catalog filter, so this exercises actual cache writes.
+    globalThis.fetch.mockImplementation((url, options) => {
+      if (isNoAuthOpenCodeCatalogRequest(url, options)) return json({ models: [{ id: "big-pickle" }] });
+      throw new Error(`Unexpected direct fetch: ${url}`);
+    });
+    const started = Date.now();
+    const cold = await buildModelsList(["llm"]);
+    expect(cold.some((model) => model.id === "oc/big-pickle")).toBe(true);
+    expectOnlyProxy({ allowNoAuthOpenCodeCatalog: true });
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
+    const persisted = JSON.parse(fs.readFileSync(liveModelsCacheFile(), "utf8"));
+    expect(persisted.entries.opencode.models).toEqual([expect.objectContaining({ id: "big-pickle" })]);
+    expect(Object.keys(persisted.entries).some((key) => key.startsWith("cursor:"))).toBe(true);
+
+    if (mode !== "memory") clearLiveModelsMemoryCache();
+    if (mode === "expired") vi.spyOn(Date, "now").mockReturnValue(started + V1_MODELS_LIVE_CACHE_TTL_MS + 10000);
+    vi.clearAllMocks();
+    const next = await buildModelsList(["llm"]);
+    expect(next.map((model) => model.id)).toEqual(cold.map((model) => model.id));
+    if (mode === "expired") {
+      // TTL expiry must re-enter both real resolvers with the original route.
+      expectOnlyProxy({ allowNoAuthOpenCodeCatalog: true });
+      expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
+    } else {
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      expect(mocks.proxyFetch).not.toHaveBeenCalled();
+    }
     expect(http2.connect).not.toHaveBeenCalled();
   });
 });
