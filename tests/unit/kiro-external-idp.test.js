@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const originalFetch = global.fetch;
+// Keep one module mock across resetModules: changing mock factories mid-suite
+// can leave a previously imported usage dependency bound to the old transport.
+const proxyFetch = vi.hoisted(() => vi.fn());
+vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
+  proxyAwareFetch: (...args) => proxyFetch(...args),
+}));
 const TEST_CLIENT_ID = "00000000-0000-4000-8000-000000000000";
 const TEST_SCOPE = `api://${TEST_CLIENT_ID}/codewhisperer:conversations offline_access`;
 const TEST_EMAIL = "user@example.com";
@@ -14,13 +20,13 @@ describe("Kiro external_idp (CLIProxyAPI) import and refresh", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
-    global.fetch = originalFetch;
+    global.fetch = vi.fn(() => { throw new Error("Unexpected unmocked fetch"); });
+    proxyFetch.mockReset().mockImplementation((url, options) => globalThis.fetch(url, options));
   });
 
   afterEach(() => {
     vi.doUnmock("next/server");
     vi.doUnmock("@/models");
-    vi.doUnmock("../../open-sse/utils/proxyFetch.js");
     global.fetch = originalFetch;
   });
 
@@ -115,8 +121,7 @@ describe("Kiro external_idp (CLIProxyAPI) import and refresh", () => {
 
   it("sends TokenType for external_idp Kiro usage probes", async () => {
     const calls = [];
-    vi.doMock("../../open-sse/utils/proxyFetch.js", () => ({
-      proxyAwareFetch: vi.fn(async (url, init) => {
+    proxyFetch.mockImplementation(async (url, init) => {
         calls.push({ url, init });
         return {
           ok: true,
@@ -125,8 +130,7 @@ describe("Kiro external_idp (CLIProxyAPI) import and refresh", () => {
             usageBreakdownList: [],
           }),
         };
-      }),
-    }));
+    });
 
     const { getKiroUsage } = await import("../../open-sse/services/usage/kiro.js");
     const result = await getKiroUsage("microsoft-access-token", {
