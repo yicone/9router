@@ -90,4 +90,21 @@ describe("provider probe transport with real sockets", () => {
     expect(await (await fetchFn(targetUrl)).text()).toBe("models-ok");
     expect(tunnels).toBe(0); expect(requests).toBe(1);
   });
+  it("sends relay-only context to the relay URL with target headers and no target socket", async () => {
+    let received;
+    const relay = createServer((req, res) => {
+      received = { url: req.url, target: req.headers["x-relay-target"], path: req.headers["x-relay-path"] };
+      res.setHeader("Connection", "close"); res.end("relay-ok");
+    });
+    await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+    try {
+      const scoped = await createProviderFetch({ vercelRelayUrl: `http://127.0.0.1:${relay.address().port}/relay` });
+      expect(await (await scoped(targetUrl + "?list=1")).text()).toBe("relay-ok");
+      expect(received).toEqual({ url: "/relay", target: new URL(targetUrl).origin, path: "/models?list=1" });
+      expect(requests).toBe(0); expect(tunnels).toBe(0);
+    } finally {
+      await new Promise((resolve) => relay.close(resolve));
+    }
+  });
+
 });

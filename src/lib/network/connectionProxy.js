@@ -58,8 +58,9 @@ function normalizeLegacyProxy(providerSpecificData = {}) {
  *
  * Priority:
  * 1. Proxy Pool
- * 2. Legacy Proxy
- * 3. No Proxy
+ * 2. Explicit relay context (also accepted from already resolved credentials)
+ * 3. Legacy Proxy
+ * 4. No Proxy
  */
 export async function resolveConnectionProxyConfig(
   providerSpecificData = {}
@@ -138,6 +139,23 @@ export async function resolveConnectionProxyConfig(
           strictProxy: proxyPool.strictProxy === true,
         };
       }
+    }
+
+    // Callers may carry an already resolved relay without a saved pool ID.
+    // Preserve it rather than silently converting this route to direct access.
+    // A valid selected pool still takes precedence; pool lookup errors still fail.
+    const vercelRelayUrl = normalizeString(providerSpecificData?.vercelRelayUrl);
+    if (vercelRelayUrl) {
+      return {
+        source: "relay",
+        proxyPoolId: proxyPoolId || null,
+        proxyPool: null,
+        connectionProxyEnabled: false,
+        connectionProxyUrl: "",
+        connectionNoProxy: legacy.connectionNoProxy,
+        strictProxy: poolStrictProxy || providerSpecificData.strictProxy === true,
+        vercelRelayUrl,
+      };
     }
 
     /**
