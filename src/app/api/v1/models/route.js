@@ -23,6 +23,11 @@ import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { createProviderFetch } from "@/lib/network/providerFetch.js";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import {
+  V1_MODELS_CACHED_PROVIDERS,
+  getOrLoadLiveModels,
+  liveModelsCacheKey,
+} from "@/lib/v1ModelsLiveCache.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -355,6 +360,18 @@ function comboSeatLimits(combo, combosByName, visiting = new Set()) {
   };
 }
 
+// opencode, grok-cli, and cursor are the /v1/models hot path. Their catalogs
+// stay in the shared 5-minute cache. Other live resolvers still run, in parallel,
+// but are not cached. A miss or a thrown resolver leaves the static ids in place.
+async function resolveLiveCatalog(providerId, conn, liveResolver) {
+  const load = async () => {
+    const fetchFn = await createProviderFetch(conn.providerSpecificData || {});
+    return liveResolver(conn, { fetchFn, proxyOptions: fetchFn.proxyOptions });
+  };
+  if (!V1_MODELS_CACHED_PROVIDERS.has(providerId)) return load();
+  return getOrLoadLiveModels(liveModelsCacheKey(providerId, conn), load);
+}
+
 /**
  * Build OpenAI-format models list filtered by service kinds.
  * @param {string[]} kindFilter - List of service kinds to include (e.g. ["llm"], ["webSearch","webFetch"]).
@@ -485,6 +502,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       });
     }
   } else {
+    const providerPasses = [];
     for (const [providerId, conn] of activeConnectionByProvider.entries()) {
       if (!providerMatchesKinds(providerId, kindFilter)) continue;
 
@@ -505,10 +523,8 @@ export async function buildModelsList(kindFilter, options = {}) {
       const staticModelKindById = new Map(
         providerModels.map((m) => [m.id, modelKind(m)])
       );
-      let liveModelKindById = new Map();
-      let liveCapabilitiesById = new Map();
 
-      let rawModelIds = hasExplicitEnabledModels
+      const rawModelIds = hasExplicitEnabledModels
         ? Array.from(
             new Set(
               enabledModels.filter(
@@ -518,35 +534,68 @@ export async function buildModelsList(kindFilter, options = {}) {
           )
         : providerModels.map((model) => model.id);
 
-      if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch) {
-        rawModelIds = await fetchCompatibleModelIds(conn);
+      providerPasses.push({
+        providerId,
+        staticAlias,
+        outputAlias,
+        staticModelKindById,
+        rawModelIds,
+        conn,
+        needsCompatibleFetch: isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch,
+        // Explicit enabledModels is the caller's list. Do not replace it from upstream.
+        liveResolver: !hasExplicitEnabledModels ? (LIVE_MODEL_RESOLVERS[providerId] || null) : null,
+      });
+    }
+
+    // Compatible /models fetches and live catalogs run together. Cold latency
+    // tracks the slowest provider instead of adding every upstream wait.
+    // Live failure keeps the ids already on the pass (static list, or the
+    // compatible fetch result). opencode's public catalog uses that same
+    // fallback: a non-OK response or network error leaves the static oc models.
+    const loadedPasses = await Promise.all(providerPasses.map(async (pass) => {
+      const compatibleTask = pass.needsCompatibleFetch
+        ? fetchCompatibleModelIds(pass.conn)
+        : Promise.resolve(null);
+      const liveTask = pass.liveResolver
+        ? resolveLiveCatalog(pass.providerId, pass.conn, pass.liveResolver)
+          .then((live) => ({ live, error: null }))
+          .catch((error) => ({ live: null, error }))
+        : Promise.resolve({ live: null, error: null });
+
+      const [compatibleIds, liveOutcome] = await Promise.all([compatibleTask, liveTask]);
+      let rawModelIds = pass.needsCompatibleFetch ? compatibleIds : pass.rawModelIds;
+      let liveModelKindById = new Map();
+      let liveCapabilitiesById = new Map();
+
+      if (liveOutcome.error) {
+        console.log(`Live model fetch failed for ${pass.providerId}: ${liveOutcome.error?.message || liveOutcome.error}`);
+      } else if (liveOutcome.live?.models?.length) {
+        rawModelIds = liveOutcome.live.models.map((m) => m.id);
+        liveModelKindById = new Map(
+          liveOutcome.live.models
+            .filter((m) => m?.id)
+            .map((m) => [m.id, modelKind(m)])
+        );
+        liveCapabilitiesById = new Map(
+          liveOutcome.live.models
+            .filter((m) => m?.id && m.capabilities)
+            .map((m) => [m.id, m.capabilities])
+        );
       }
 
-      // Config-driven live catalog override (e.g. Kiro returns dynamic
-      // -thinking/-agentic variants per account). On failure, fall back to
-      // whatever rawModelIds already holds.
-      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
-      if (liveResolver && !hasExplicitEnabledModels) {
-        try {
-          const fetchFn = await createProviderFetch(conn.providerSpecificData || {});
-          const live = await liveResolver(conn, { fetchFn, proxyOptions: fetchFn.proxyOptions });
-          if (live?.models?.length) {
-            rawModelIds = live.models.map((m) => m.id);
-            liveModelKindById = new Map(
-              live.models
-                .filter((m) => m?.id)
-                .map((m) => [m.id, modelKind(m)])
-            );
-            liveCapabilitiesById = new Map(
-              live.models
-                .filter((m) => m?.id && m.capabilities)
-                .map((m) => [m.id, m.capabilities])
-            );
-          }
-        } catch (err) {
-          console.log(`Live model fetch failed for ${providerId}: ${err?.message || err}`);
-        }
-      }
+      return { ...pass, rawModelIds, liveModelKindById, liveCapabilitiesById };
+    }));
+
+    for (const pass of loadedPasses) {
+      const {
+        providerId,
+        staticAlias,
+        outputAlias,
+        staticModelKindById,
+        rawModelIds,
+        liveModelKindById,
+        liveCapabilitiesById,
+      } = pass;
 
       const modelIds = rawModelIds
         .map((modelId) => {
