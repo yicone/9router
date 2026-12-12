@@ -170,7 +170,7 @@ describe("GET /v1/models live catalogs", () => {
     expect(live.cursor).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the static catalog when a live fetch fails and retries next time", async () => {
+  it("keeps the static catalog and skips upstream while a negative entry is fresh", async () => {
     state.mode = "fail";
     live.grok.mockImplementation(async () => {
       state.started += 1;
@@ -190,9 +190,60 @@ describe("GET /v1/models live catalogs", () => {
     expect(ids).not.toContain("cu/cursor-live");
 
     await buildModelsList(["llm"]);
+    expect(state.opencode).toBe(1);
+    expect(live.grok).toHaveBeenCalledTimes(1);
+    expect(live.cursor).toHaveBeenCalledTimes(1);
+    const text = fs.readFileSync(liveModelsCacheFile(), "utf8");
+    expect(text).toContain('"negative":true');
+    expect(text).not.toContain(GROK_TOKEN);
+    expect(text).not.toContain(CURSOR_TOKEN);
+    expect(text).not.toContain("grok down");
+
+    clearLiveModelsMemoryCache();
+    const stored = JSON.parse(text);
+    for (const entry of Object.values(stored.entries)) entry.expiresAt = Date.now() - 1000;
+    fs.writeFileSync(liveModelsCacheFile(), JSON.stringify(stored));
+    await buildModelsList(["llm"]);
     expect(state.opencode).toBe(2);
     expect(live.grok).toHaveBeenCalledTimes(2);
     expect(live.cursor).toHaveBeenCalledTimes(2);
-    expect(fs.existsSync(liveModelsCacheFile())).toBe(false);
+  });
+
+  it("does not let a later failure replace a fresh success, and recovers onto the normal TTL", async () => {
+    await buildModelsList(["llm"]);
+    state.mode = "fail";
+    live.grok.mockImplementation(async () => {
+      throw new Error("grok down");
+    });
+    live.cursor.mockImplementation(async () => null);
+
+    const cached = (await buildModelsList(["llm"])).map((model) => model.id);
+    expect(cached).toContain("oc/big-pickle");
+    expect(cached).toContain("gcli/grok-live");
+    expect(cached).toContain("cu/cursor-live");
+    expect(state.opencode).toBe(1);
+    expect(live.grok).toHaveBeenCalledTimes(1);
+    expect(live.cursor).toHaveBeenCalledTimes(1);
+
+    clearLiveModelsMemoryCache();
+    const stored = JSON.parse(fs.readFileSync(liveModelsCacheFile(), "utf8"));
+    for (const entry of Object.values(stored.entries)) entry.expiresAt = Date.now() - 1000;
+    fs.writeFileSync(liveModelsCacheFile(), JSON.stringify(stored));
+    state.mode = "ok";
+    live.grok.mockImplementation(async () => ({ models: [{ id: "grok-live", name: "Grok Live" }] }));
+    live.cursor.mockImplementation(async () => ({ models: [{ id: "cursor-live", name: "Cursor Live" }] }));
+    const recovered = (await buildModelsList(["llm"])).map((model) => model.id);
+    expect(recovered).toContain("oc/big-pickle");
+    expect(recovered).toContain("gcli/grok-live");
+    expect(recovered).toContain("cu/cursor-live");
+    expect(state.opencode).toBe(2);
+    expect(live.grok).toHaveBeenCalledTimes(2);
+    expect(live.cursor).toHaveBeenCalledTimes(2);
+
+    const success = JSON.parse(fs.readFileSync(liveModelsCacheFile(), "utf8"));
+    for (const entry of Object.values(success.entries)) {
+      expect(entry.negative).toBeUndefined();
+      expect(entry.models.length).toBeGreaterThan(0);
+    }
   });
 });
